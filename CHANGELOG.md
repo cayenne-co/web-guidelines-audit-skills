@@ -3,6 +3,13 @@
 All notable changes to this skill. Versions follow [Semantic Versioning](https://semver.org/).
 "Guidelines" shows the guidelines versions each release supports.
 
+## 0.4.0
+
+Guidelines: `>=1.0.0 <2.0.0`
+
+- Changed: the work file is filled in the same way as a browser-operating agent. `auto` items get the verdict with 「【AI 確認】」, other results become 「【AI 判定案】」 in the finding, and notes only become 「【AI 参考メモ】」. The separate `ai` / `ai_note` fields are no longer written.
+- Added: `workfile.mjs --lang en` writes the English markers.
+
 ## 0.3.2
 
 Guidelines: `>=1.0.0 <2.0.0`
