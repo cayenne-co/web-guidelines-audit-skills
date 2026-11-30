@@ -3,7 +3,7 @@
 // Node 18 or later. No dependencies.
 //
 // Usage:
-//   node workfile.mjs --guidelines <guidelines site URL or folder> --findings findings.json --out audit.json
+//   node workfile.mjs --guidelines <guidelines site URL or folder> --findings findings.json --out audit.json [--lang ja|en]
 //
 // Shape of findings.json:
 //   {
@@ -17,7 +17,11 @@
 //   }
 // ai is pass / fail / na (not applicable). Leave out items that could not be judged, or omit ai and write only note.
 //
-// The work file's verdict is left empty. AI results go to ai / ai_note; the reviewer confirms and sets the verdict.
+// Results are written the same way a browser-operating agent fills in the check sheet (guidelines VR-R01 / VR-R04):
+//   - Items the checklist marks ai: "auto" get the verdict, and the notes start with 【AI 確認】 and the browser used
+//   - Other items with a result keep the verdict empty; the notes start with 【AI 判定案: 合格】 etc.
+//   - Items with only a note get 【AI 参考メモ】
+// The reviewer checks the basis of every AI entry. --lang en writes the English markers ([AI checked] etc.).
 
 import { readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -66,6 +70,11 @@ const satisfies = (v, range) =>
 
 const items = new Map(data.map((x) => [`${x.domain}/${x.id}`, x]))
 const AI = ['pass', 'fail', 'na']
+// Markers and verdict words, matching the guidelines' prompt for browser agents
+const TEXT = {
+  ja: { checked: '【AI 確認】', proposal: (v) => `【AI 判定案: ${v}】`, note: '【AI 参考メモ】', verdicts: { pass: '合格', fail: '不合格', na: '対象外' }, none: '判定なし', evidence: '証跡' },
+  en: { checked: '[AI checked]', proposal: (v) => `[AI proposes: ${v}]`, note: '[AI note]', verdicts: { pass: 'Pass', fail: 'Fail', na: 'N/A' }, none: 'Not judged', evidence: 'evidence' }
+}[args.lang === 'en' ? 'en' : 'ja']
 
 // Merge results when the same item was checked on several pages: fail if any page fails, na if all are na, otherwise pass.
 // Findings get one line per page
@@ -90,8 +99,8 @@ for (const r of findings.results ?? []) {
     }
   })()
   const where = r.url ? `[${site && r.url.startsWith(site) ? r.url.slice(site.length) || '/' : r.url}] ` : ''
-  const ev = (r.evidence ?? []).length ? ` (evidence: ${[].concat(r.evidence).join(', ')})` : ''
-  const label = r.ai ? { pass: 'Pass', fail: 'Fail', na: 'N/A' }[r.ai] : 'Not judged'
+  const ev = (r.evidence ?? []).length ? ` (${TEXT.evidence}: ${[].concat(r.evidence).join(', ')})` : ''
+  const label = r.ai ? TEXT.verdicts[r.ai] : TEXT.none
   m.notes.push(`${where}${label}: ${r.note ?? ''}${ev}`.trim())
 }
 
@@ -107,16 +116,20 @@ for (const x of data) {
 
 const combine = (ais) => (!ais.length ? undefined : ais.includes('fail') ? 'fail' : ais.every((a) => a === 'na') ? 'na' : 'pass')
 
-const results = {}
-for (const [key, m] of merged) {
-  const entry = { ai_note: m.notes.join('\n') }
-  const ai = combine(m.ais)
-  if (ai) entry.ai = ai
-  results[key] = entry
-}
-
 const now = new Date().toISOString()
 const today = now.slice(0, 10)
+const browsers = findings.record?.browsers ? ` ${findings.record.browsers}` : ''
+
+const results = {}
+for (const [key, m] of merged) {
+  const ai = combine(m.ais)
+  const lines = m.notes.join('\n')
+  // Only auto items may carry the AI's verdict (VR-R01); everything else stays a proposal for the reviewer
+  if (ai && items.get(key).ai === 'auto') results[key] = { verdict: ai, notes: `${TEXT.checked}${browsers}\n${lines}`, date: today }
+  else if (ai) results[key] = { notes: `${TEXT.proposal(TEXT.verdicts[ai])}\n${lines}` }
+  else results[key] = { notes: `${TEXT.note}\n${lines}` }
+}
+
 const record = { scope: 'both', kind: 'live', target: 'AA', date: today, ...(findings.record ?? {}) }
 // Target pages (name and URL). The "Page" column of each checklist row is chosen from these.
 // If absent, they are built from the results' urls (name = path). id is used by the checklist for selection
@@ -143,8 +156,10 @@ const audit = {
 }
 await writeFile(args.out, JSON.stringify(audit, null, 2) + '\n', 'utf8')
 
-const count = (v) => Object.values(results).filter((e) => e.ai === v).length
-console.log(`Wrote ${args.out}: ${Object.keys(results).length} items (pass ${count('pass')}, fail ${count('fail')}, n/a ${count('na')}, not judged ${Object.values(results).filter((e) => !e.ai).length})`)
+const all = Object.values(results)
+const count = (v) => all.filter((e) => e.verdict === v).length
+const proposals = all.filter((e) => !e.verdict && !e.notes.startsWith(TEXT.note)).length
+console.log(`Wrote ${args.out}: ${all.length} items (AI checked: pass ${count('pass')}, fail ${count('fail')}, n/a ${count('na')}; proposals ${proposals}; notes ${all.length - count('pass') - count('fail') - count('na') - proposals})`)
 if (skillVersion) console.log(`Skill version: ${skillVersion} (supports guidelines ${supported || 'any'})`)
 if (audit.version && supported && !satisfies(audit.version, supported))
   console.warn(`Warning: guidelines version ${audit.version} is outside the range this skill supports (${supported}). Update the skill (see README).`)
