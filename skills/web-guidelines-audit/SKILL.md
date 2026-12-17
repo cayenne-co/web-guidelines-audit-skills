@@ -2,7 +2,7 @@
 name: web-guidelines-audit
 description: Inspects live or in-development pages in a browser against the Web Guidelines checklists (Page Quality and Accessibility) and writes the AI results to a checklist work file (JSON). Use for requests such as "audit this page with the guidelines", "check the checklist with AI", "run an AI accessibility check", "ガイドラインで検査して", "チェックリストを AI で確認", or "アクセシビリティを AI でチェック". Requires a browser automation tool (Claude in Chrome or Playwright MCP).
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   guidelines: ">=1.0.0 <2.0.0"
 ---
 
@@ -18,7 +18,7 @@ The skill version and the supported guidelines versions are in `metadata` above.
 1. **Only audit sites you have been cleared to audit.** Limit the audit to sites the user named in this conversation and said may be audited. Do not follow links to other domains (except checking the status of same-site links).
 2. **Stay read-only.** Do not submit forms. Do not purchase, book, contact, or log in. Do not enter passwords, personal data, or real values into fields. Do not clear cookies or storage. Make page-altering changes (grayscale, text spacing, etc.) only through the `__wga` functions, and revert them after the check.
 3. **Let the user open pages that require sign-in.** If a login screen appears, stop and ask the user to sign in in the browser, then continue. Never ask for or enter IDs or passwords.
-4. **Only `auto` items get a verdict.** The work file is filled in the same way a browser-operating agent fills in the check sheet (guidelines rules VR-R01 and VR-R04). `workfile.mjs` writes the verdict only for `auto` items, with the finding starting 「【AI 確認】」 ([AI checked]) and the browser; other items keep the verdict empty and get 「【AI 判定案: …】」 ([AI proposes: …]); items with only a note get 「【AI 参考メモ】」 ([AI note]). The reviewer checks the basis of every AI entry, so always give the browser (`record.browsers`) and the evidence (`note`).
+4. **Only `auto` items get a verdict, plus N/A when the target is confirmed absent.** The work file is filled in the same way a browser-operating agent fills in the check sheet (guidelines rules VR-R01 and VR-R04). `workfile.mjs` writes the verdict for `auto` items, and the verdict N/A for other items that have a condition in `ai_na` when every target page has an `na` result, with the finding starting 「【AI 確認】」 ([AI checked]) and the browser; all other items keep the verdict empty and get 「【AI 判定案: …】」 ([AI proposes: …]); items with only a note get 「【AI 参考メモ】」 ([AI note]). The reviewer checks the basis of every AI entry, so always give the browser (`record.browsers`) and the evidence (`note`).
 5. **Do not send pages to external services.** Send URLs or HTML to services such as the W3C Nu HTML Checker only for live pages the user has approved.
 
 ## Inputs
@@ -58,7 +58,8 @@ It returns the collected values and places helper functions on `window.__wga` (r
 
 1. **Select items.** Read `/checklist.json` from the guidelines site and keep these items:
    - Items whose `needs` is `browser` (Page Quality items checked in the browser, and Accessibility QA). Skip `code` / `docs` items.
-   - Items whose `ai` is `auto` (shown as "Decides" / 「判定可」) or `assist` ("Assists" / 「判定補助」). Skip `none` ("Cannot" / 「判定不可」; the reason is in `ai_why`).
+   - Items whose `ai` is `auto` (shown as "Decides" / 「判定可」) or `assist` ("Assists" / 「判定補助」). Skip `none` ("Cannot" / 「判定不可」; the reason is in `ai_why`), except as follows.
+   - Items with a condition in `ai_na` (guidelines 1.0.3 or later), `none` included: check whether the target is absent (step 3). For `none` items, check only that.
    - Drop items whose `severity` is `MAY`, unless the level is AAA.
    - Check items with `same_as` together with the referenced item (`ai_steps` says "same as …").
    - Check items whose `unit` is `site` only once per site, and items whose `unit` is `build` once on the built output (for example on the top page).
@@ -71,9 +72,11 @@ It returns the collected values and places helper functions on `window.__wga` (r
    5. If there are disclosures or dialogs, operate them with the keyboard and check with `__wga.states()` and `__wga.active()` (never press submit buttons).
    6. Resize to 320px wide, run `probe.js` again, and check `layout`, `__wga.clipped()`, and a screenshot. Restore the width afterwards.
    7. Judge each item following its `ai_steps`.
+   8. For items with `ai_na`, decide whether the page meets the condition. `absence` in the probe result lists what was found for forms, images, media and sign-in. An empty list is not enough by itself: look at the screenshots, at each entry in `absence.embeds` (an embedded player or form counts as present), and at dialogs and menus that can be opened with the keyboard (run `probe.js` again while they are open). A listed element counts only if it meets the item's condition (`applies_when_en` / `applies_when_ja`). If you cannot tell, do not use `na`.
 4. **Write results.** Add one entry per item to `results` in `findings.json`:
    - `auto` items: if the steps decide the outcome, set `ai` to `pass` / `fail` / `na` (the item's applicability condition is not met).
    - `assist` items: put the proposed result in `ai` (the script marks it as a proposal) and state in `note` what the reviewer should confirm.
+   - Items with `ai_na`: set `ai` to `na` only for a page that meets the condition, write one entry for every target page (also for items whose `unit` is `site`), and state in `note` what you looked for and the outcome (e.g. "No video, audio or embedded player: absence.media 0, absence.embeds 0"). If any page has no `na` result, the script leaves N/A as a proposal. If the target is present and the item is `none`, write no entry.
    - If you cannot judge, omit `ai` and give the reason in `note` (e.g. Lighthouse unavailable).
    - Write `note` in the user's language (the language of their request).
    - In `note`, include the browser and tool used, measured values, the relevant elements (as in `el` from `probe`), and screenshot file names. Never write a result without evidence.
