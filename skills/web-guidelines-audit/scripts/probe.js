@@ -283,6 +283,39 @@ async () => {
     groupsWithoutFieldset: Object.entries(groupNames).filter(([, cs]) => cs.length > 1 && !cs[0].closest('fieldset')?.querySelector('legend') && !cs[0].closest('[role="radiogroup"],[role="group"]')).map(([n]) => n)
   }
 
+  // ─── Absent targets (evidence for N/A, ai_na) ───
+  // Everything that could be the target, including what the lists above leave out. All empty means "not found in the page as loaded":
+  // content in iframes, closed shadow roots and dialogs that are built on opening still has to be looked at on screen
+  const all = []
+  const collect = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      all.push(el)
+      if (el.shadowRoot) collect(el.shadowRoot)
+    }
+  }
+  collect(document.body)
+  const find = (sel) => all.filter((el) => el.matches(sel))
+  const embeds = find('iframe,object,embed').map((el) => `${desc(el)} ${short(el.src || el.data || '', 120)}`.trim())
+  const SIGN_IN = /ログイン|サインイン|会員登録|新規登録|マイページ|log ?in|sign ?(in|up)|my ?(page|account)/i
+  const absence = {
+    forms: cut(find('form,input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]),select,textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="searchbox"]').map(desc), 10),
+    images: cut([
+      ...find('img,svg,canvas,input[type="image"],[role="img"]').map(desc),
+      ...all.filter((el) => [null, '::before', '::after'].some((p) => { const cs = getComputedStyle(el, p); return /url\(/.test(cs.backgroundImage) || (p && /url\(/.test(cs.content)) })).map((el) => `${desc(el)} (CSS image)`)
+    ], 10),
+    media: cut([
+      ...find('video,audio').map(desc),
+      ...find('a[href]').filter((a) => /\.(mp4|webm|mov|m3u8|mp3|m4a|wav|ogg)(\?|#|$)|youtube\.com|youtu\.be|vimeo\.com/i.test(a.href)).map((a) => `${desc(a)} ${short(a.href, 80)}`),
+      ...find('[data-video],[data-video-id],[data-video-src],[data-youtube],[data-vimeo]').map(desc)
+    ], 10),
+    signIn: cut([
+      ...find('input[type="password"],input[autocomplete*="password"],input[autocomplete="username"]').map(desc),
+      ...find('a[href],button,[role="button"]').filter((el) => SIGN_IN.test(accName(el).name) || /\/(log-?in|sign-?in|auth)\b/i.test(el.getAttribute('href') ?? '')).map(desc)
+    ], 10),
+    embeds: cut(embeds, 20),
+    dialogTriggers: cut(find('[aria-haspopup="dialog"],dialog,[role="dialog"]').map(desc), 10)
+  }
+
   // ─── Names and states ───
   const labelInName = [...document.querySelectorAll(INTERACTIVE)]
     .filter((el) => visible(el) && el.matches('a,button,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'))
@@ -569,6 +602,7 @@ async () => {
     buttons,
     clickableNonInteractive: cut(clickableNonInteractive, 20),
     controls,
+    absence,
     labelInName,
     ariaLabelOnVisibleText: cut(ariaLabelOnVisibleText, 20),
     ariaStates: cut(ariaStates, 20),

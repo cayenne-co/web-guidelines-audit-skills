@@ -19,7 +19,8 @@
 //
 // Results are written the same way a browser-operating agent fills in the check sheet (guidelines VR-R01 / VR-R04):
 //   - Items the checklist marks ai: "auto" get the verdict, and the notes start with 【AI 確認】 and the browser used
-//   - Other items with a result keep the verdict empty; the notes start with 【AI 判定案: 合格】 etc.
+//   - Other items get the verdict N/A (same marker) when the checklist has a condition in ai_na and every target page was found to meet it
+//   - Other items with a result otherwise keep the verdict empty; the notes start with 【AI 判定案: 合格】 etc.
 //   - Items with only a note get 【AI 参考メモ】
 // The reviewer checks the basis of every AI entry. --lang en writes the English markers ([AI checked] etc.).
 
@@ -76,6 +77,11 @@ const TEXT = {
   en: { checked: '[AI checked]', proposal: (v) => `[AI proposes: ${v}]`, note: '[AI note]', verdicts: { pass: 'Pass', fail: 'Fail', na: 'N/A' }, none: 'Not judged', evidence: 'evidence' }
 }[args.lang === 'en' ? 'en' : 'ja']
 
+// Compare page URLs without the hash or a trailing slash
+const pageKey = (url) => String(url).split('#')[0].replace(/\/$/, '')
+// The pages an N/A has to cover: the record's pages, or every URL in the results when the record has none
+const pageUrls = [...new Set((findings.record?.pages?.length ? findings.record.pages : findings.results ?? []).map((p) => p.url).filter(Boolean).map(pageKey))]
+
 // Merge results when the same item was checked on several pages: fail if any page fails, na if all are na, otherwise pass.
 // Findings get one line per page
 const merged = new Map()
@@ -87,9 +93,11 @@ for (const r of findings.results ?? []) {
   const item = items.get(key)
   if (!item) throw new Error(`${key}: item not found in checklist.json`)
   if (r.ai && !AI.includes(r.ai)) throw new Error(`${key}: ai must be one of ${AI.join(' / ')} (got ${r.ai})`)
-  if (!merged.has(key)) merged.set(key, { ais: [], notes: [] })
+  if (!merged.has(key)) merged.set(key, { ais: [], notes: [], naUrls: new Set(), unjudged: false })
   const m = merged.get(key)
   if (r.ai) m.ais.push(r.ai)
+  else m.unjudged = true
+  if (r.ai === 'na' && r.url) m.naUrls.add(pageKey(r.url))
   // Write only the path when the origin matches the record's site (readable in the narrow checklist column)
   const site = (() => {
     try {
@@ -120,12 +128,19 @@ const now = new Date().toISOString()
 const today = now.slice(0, 10)
 const browsers = findings.record?.browsers ? ` ${findings.record.browsers}` : ''
 
+// ai_na is missing in guidelines before 1.0.3, where only auto items get a verdict.
+// A target missing on one page may exist on another, so N/A needs a result for every target page
+const absentEverywhere = (key, m) => Boolean(items.get(key).ai_na) && !m.unjudged && pageUrls.length > 0 && pageUrls.every((u) => m.naUrls.has(u))
+
 const results = {}
+const uncovered = []
 for (const [key, m] of merged) {
   const ai = combine(m.ais)
   const lines = m.notes.join('\n')
-  // Only auto items may carry the AI's verdict (VR-R01); everything else stays a proposal for the reviewer
-  if (ai && items.get(key).ai === 'auto') results[key] = { verdict: ai, notes: `${TEXT.checked}${browsers}\n${lines}`, date: today }
+  // Only auto items, and N/A for a target confirmed absent, may carry the AI's verdict (VR-R01); everything else stays a proposal for the reviewer
+  const decides = items.get(key).ai === 'auto' || (ai === 'na' && absentEverywhere(key, m))
+  if (ai === 'na' && !decides && items.get(key).ai_na) uncovered.push(items.get(key).id)
+  if (ai && decides) results[key] = { verdict: ai, notes: `${TEXT.checked}${browsers}\n${lines}`, date: today }
   else if (ai) results[key] = { notes: `${TEXT.proposal(TEXT.verdicts[ai])}\n${lines}` }
   else results[key] = { notes: `${TEXT.note}\n${lines}` }
 }
@@ -160,6 +175,7 @@ const all = Object.values(results)
 const count = (v) => all.filter((e) => e.verdict === v).length
 const proposals = all.filter((e) => !e.verdict && !e.notes.startsWith(TEXT.note)).length
 console.log(`Wrote ${args.out}: ${all.length} items (AI checked: pass ${count('pass')}, fail ${count('fail')}, n/a ${count('na')}; proposals ${proposals}; notes ${all.length - count('pass') - count('fail') - count('na') - proposals})`)
+if (uncovered.length) console.log(`N/A left as a proposal because not every target page has an N/A result: ${uncovered.join(', ')}`)
 if (skillVersion) console.log(`Skill version: ${skillVersion} (supports guidelines ${supported || 'any'})`)
 if (audit.version && supported && !satisfies(audit.version, supported))
   console.warn(`Warning: guidelines version ${audit.version} is outside the range this skill supports (${supported}). Update the skill (see README).`)
